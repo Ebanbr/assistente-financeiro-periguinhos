@@ -1,7 +1,8 @@
 """Cupom fiscal (NFC-e) lido pelo link do QR Code — hoje só SEFAZ-PE.
 
-O link do QR (`http://nfce.sefaz.pe.gov.br/nfce/consulta?p=...`) devolve o XML
-completo da nota, sem CAPTCHA. Tudo aqui é função pura, exceto `baixar_xml`.
+O link do QR (`http://nfce.sefaz.pe.gov.br/nfce/consulta?p=...`) devolvia o XML completo da nota, sem
+CAPTCHA; desde 30/11/2026 devolve a página pronta (sem NCM), lida por `ler_pagina_qr`. Tudo aqui é função
+pura, exceto `baixar_xml`.
 """
 import re
 import unicodedata
@@ -167,8 +168,22 @@ class NotaSemItens(ValueError):
 
 
 def _codigo_erro(xml_texto):
+    """Código do erro da SEFAZ-PE: <erro>N</erro> no XML ou, desde 30/11/2026, o aviso da página pronta."""
     m = re.search(r"<erro>\s*(\d+)\s*</erro>", xml_texto or "")
-    return m.group(1) if m else None
+    if m:
+        return m.group(1)
+    aviso = _aviso_pagina(xml_texto).casefold()
+    if "qr code inv" in aviso:
+        return "100"
+    if "se encontra na base" in aviso or "nao encontrad" in aviso or "não encontrad" in aviso:
+        return "236"
+    return None
+
+
+def _aviso_pagina(texto):
+    """Texto do aviso de erro (<div class="avisoErro">) da página da SEFAZ-PE, ou ""."""
+    m = re.search(r'class="avisoErro"[^>]*>(.*?)</div>', texto or "", re.S)
+    return " ".join(re.sub(r"<[^>]+>", " ", m.group(1)).split()) if m else ""
 
 
 def dados_do_qr_offline(link):
@@ -206,14 +221,14 @@ def ler_cupom(link):
     if uf != "PE":
         # outra SEFAZ: se ela entregar o XML pelo link (como PE), lê normal; se não, entra com o total
         try:
-            return {**ler_nfce(baixar_xml(link)), "link": link}
+            return {**ler_nota(baixar_xml(link)), "link": link}
         except Exception:
             raise NotaPendente({**dados_do_qr(link), "uf": uf}, mensagem=(
                 f"Cupom de {uf} ({NOME_UF[uf]}): a SEFAZ de lá não entrega os itens pelo QR Code (ou o app ainda não "
                 "sabe ler a página dela)."))
     xml_texto = baixar_xml(link)
     try:
-        return {**ler_nfce(xml_texto), "link": link}
+        return {**ler_nota(xml_texto), "link": link}
     except ValueError:
         dados = dados_do_qr_offline(link)
         if dados and _codigo_erro(xml_texto) == "100":
@@ -279,10 +294,27 @@ def linhas_pendentes(chave, despesas):
 
 
 def baixar_xml(link, timeout=30):
+    """O que o link do QR devolve: o XML da nota ou (SEFAZ-PE desde 30/11/2026) a página pronta."""
     import requests
     resposta = requests.get(validar_link(link), timeout=timeout)
     resposta.raise_for_status()
-    return resposta.text
+    return _decodificar(resposta.content)
+
+
+def _decodificar(conteudo):
+    """UTF-8; byte que não é UTF-8 vale como Latin-1 (a página da SEFAZ-PE mistura os dois: "Código")."""
+    texto = conteudo.decode("utf-8", "surrogateescape")
+    return "".join(chr(ord(c) - 0xDC00) if 0xDC80 <= ord(c) <= 0xDCFF else c for c in texto)
+
+
+def ler_nota(texto):
+    """XML da NFC-e ou página pronta do QR (SEFAZ-PE) → mesmo formato de `ler_nfce`."""
+    if 'id="tabResult"' in (texto or ""):
+        return ler_pagina_qr(texto)
+    aviso = _aviso_pagina(texto)
+    if aviso:
+        raise ValueError(f"A SEFAZ não devolveu a nota: {aviso}.")
+    return ler_nfce(texto)
 
 
 def _txt(no, caminho, padrao=""):
@@ -505,6 +537,76 @@ def ler_pagina_consulta(html):
         "forma_pagamento": None,
         "itens": itens,
     }
+
+
+def ler_pagina_qr(html):
+    """Página que o link do QR da SEFAZ-PE devolve desde 30/11/2026 (antes era o XML) → formato de `ler_nfce`.
+
+    Não traz NCM nem desconto por item: o desconto da nota (se houver) aparece como diferença entre a soma
+    dos itens e o "Valor a pagar", e `ratear_ao_total` distribui entre os itens.
+    """
+    raiz = _arvore(html or "")
+    por_id = {}
+    for n in raiz.todos():
+        por_id.setdefault(n.attrs.get("id"), n)
+    if "tabResult" not in por_id:
+        raise ValueError("Essa página não é a nota do QR Code da SEFAZ-PE.")
+
+    itens = []
+    for linha in por_id["tabResult"].todos():
+        if linha.tag != "tr":
+            continue
+        # texto do próprio <span> (sem o <strong> do rótulo "Qtde.:", "UN:"…)
+        span = {c: " ".join("".join(n.texto).split()) for n in linha.todos() if n.tag == "span" for c in n.classes()}
+        if not span.get("txtTit") or "valor" not in span:
+            continue
+        rotulo = lambda chave: span.get(chave, "")
+        itens.append({
+            "item": len(itens) + 1,
+            "descricao": span["txtTit"],
+            "ncm": "",
+            "quantidade": _num_br(rotulo("Rqtd")),
+            "unidade": rotulo("RUN"),
+            "valor": round(_num_br(span["valor"]), 2),
+            "desconto": 0.0,
+        })
+    if not itens:
+        raise ValueError("Não achei os produtos nessa página.")
+
+    import html as _html
+    texto = " ".join(_html.unescape(re.sub(r"<[^>]+>", " ", html)).split())   # na ordem da página
+    chave = re.search(r"Chave de acesso:\s*((?:\d\s*){44})", texto)
+    data = re.search(r"Data de Emiss\S*:\s*(\d{2})/(\d{2})/(\d{4})", texto)
+    total = re.search(r"Valor a pagar R\$:\s*([\d.,]+)", texto)
+    if not chave or not data or not total:
+        raise ValueError("Não achei a chave, a data ou o total da nota nessa página.")
+    topo = next(n for n in raiz.todos() if "txtCenter" in n.classes())
+    nome = next((n.texto_todo() for n in topo.todos() if "txtTopo" in n.classes()), "")
+    cnpj = re.search(r"CNPJ:\s*([\d./-]+)", topo.texto_todo())
+    total = round(_num_br(total.group(1)), 2)
+    itens = ratear_ao_total(pd.DataFrame(itens, columns=_COLUNAS_ITENS), total)
+    return {
+        "chave": re.sub(r"\D", "", chave.group(1)),
+        "data": f"{data.group(3)}-{data.group(2)}-{data.group(1)}",
+        "estabelecimento": nome,
+        "cnpj": re.sub(r"\D", "", cnpj.group(1)) if cnpj else "",
+        "total": total,
+        "desconto": round(float(itens["desconto"].sum()), 2),
+        "forma_pagamento": _forma_da_pagina(raiz),
+        "itens": itens,
+    }
+
+
+def _forma_da_pagina(raiz):
+    """Forma de pagamento da página do QR ("Cartão de Crédito" → 💳 Crédito); várias ou desconhecida → None."""
+    total = next((n for n in raiz.todos() if n.attrs.get("id") == "totalNota"), None)
+    if total is None:
+        return None
+    formas = {n.texto_todo().casefold() for n in total.todos() if "tx" in n.classes()}
+    mapa = {"cartão de crédito": "💳 Crédito", "cartão de débito": "💳 Débito", "dinheiro": "💵 Dinheiro",
+            "pagamento instantâneo (pix)": "📱 PIX", "pix": "📱 PIX"}
+    achadas = {mapa.get(f) for f in formas}
+    return achadas.pop() if len(achadas) == 1 else None
 
 
 def categoria_por_ncm(ncm):

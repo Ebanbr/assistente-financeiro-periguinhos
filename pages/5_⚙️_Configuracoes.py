@@ -852,6 +852,8 @@ with tab_import:
     # ── Sub: Notion via API (sincronização direta) ────────────
     with sub_napi:
         st.markdown("### 🔗 Notion — Sincronização Direta")
+        st.error("⛔ **Não use mais.** Desde 09/12/2026 as contas da casa vêm do app da Pri, de hora em hora. "
+                 "O Notion parou de ser atualizado: sincronizar aqui traria de volta os dados antigos.")
         st.caption("Puxa os lançamentos direto do Notion via API. As datas vêm em ISO, "
                    "sem o problema de mês trocado.")
 

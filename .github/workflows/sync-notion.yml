@@ -1,10 +1,9 @@
 name: Sincronizar Notion
 
+# DESLIGADO em 09/12/2026: as contas da casa vêm do app da Pri (scripts/troca_pri.py), e o Notion não é mais
+# atualizado. Rodar isto de novo traria de volta os dados antigos. O workflow também está desativado no GitHub.
 on:
-  schedule:
-    # 03:00 UTC = 00:00 em Brasília. O GitHub pode atrasar alguns minutos.
-    - cron: "0 3 * * *"
-  workflow_dispatch: {}   # botão "Run workflow" para rodar na hora
+  workflow_dispatch: {}
 
 permissions:
   contents: read

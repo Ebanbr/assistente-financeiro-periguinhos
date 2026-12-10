@@ -354,3 +354,20 @@ def test_projecao_nao_conta_duas_vezes_quando_a_1a_parcela_tem_o_centavo_a_mais(
     dez = projetar_parcelas(df, 2026, 12, "C6 BRU")
     assert round(dez["total"], 2) == 124.99 + 100.00
     assert sorted(dez["itens"]["parcela_projetada"].astype(int)) == [2, 2, 3]
+
+
+def test_parcela_a_mao_projetada_quando_a_planilha_tem_colunas_do_importador():
+    import pandas as pd
+    from fatura_projection import projetar_parcelas
+    base = {"forma_pagamento": "💳 Crédito", "banco": "C6 BRU"}
+    df = pd.DataFrame([
+        {**base, "id": "a", "data": "2026-12-01", "descricao": "LOJA A", "valor": 10.0, "fonte": "C6 Bank",
+         "parcela": "1/3", "parcela_atual": "1", "parcelas_total": "3", "data_compra": "02/12/2026",
+         "observacao": "Compra em 02/12/2026"},
+        {**base, "id": "b", "data": "2026-12-05", "descricao": "Loja B", "valor": 20.0, "fonte": "Semanal",
+         "parcela": "1/4", "parcela_atual": "", "parcelas_total": "", "data_compra": "05/12/2026", "observacao": ""},
+    ])
+    assert projetar_parcelas(df, 2027, 1, "C6 BRU")["total"] == 10.0   # a 1ª de B já é lançamento de janeiro
+    assert projetar_parcelas(df, 2027, 2, "C6 BRU")["total"] == 30.0
+    assert projetar_parcelas(df, 2027, 4, "C6 BRU")["total"] == 20.0   # B: 4/4
+    assert projetar_parcelas(df, 2027, 5, "C6 BRU")["total"] == 0.0

@@ -74,13 +74,12 @@ def projetar_parcelas(df, ano, mes, cartao, fechamentos=None, fonte_semanal="Sem
     d = d[d["_data"].notna() & (d["_data"] < alvo)].copy()
     candidatos = len(d)
 
-    if "parcela_atual" in d.columns and "parcelas_total" in d.columns:
-        d["_pa"] = pd.to_numeric(d["parcela_atual"], errors="coerce")
-        d["_pt"] = pd.to_numeric(d["parcelas_total"], errors="coerce")
-    else:
-        parcela = d.get("parcela", pd.Series("", index=d.index)).apply(parse_parcela)
-        d["_pa"] = parcela.apply(lambda x: x[0] if x else pd.NA)
-        d["_pt"] = parcela.apply(lambda x: x[1] if x else pd.NA)
+    # O importador grava parcela_atual/parcelas_total; o lançamento à mão só tem o texto "1/n".
+    parcela = d.get("parcela", pd.Series("", index=d.index)).apply(parse_parcela)
+    for destino, coluna, i in (("_pa", "parcela_atual", 0), ("_pt", "parcelas_total", 1)):
+        do_texto = pd.to_numeric(parcela.apply(lambda x, i=i: x[i] if x else None), errors="coerce")
+        da_coluna = pd.to_numeric(d.get(coluna, pd.Series(None, index=d.index, dtype=object)), errors="coerce")
+        d[destino] = da_coluna.fillna(do_texto)
 
     com_parcela = int(d["_pa"].notna().sum())
     # A mesma compra parcelada aparece em diversas faturas (3/10, 4/10, ...).
